@@ -1038,10 +1038,13 @@ class AdminDashboardService
         }
 
         // Foot traffic — entered by enter_at, exited by exit_at, bucketed by
-        // hour (today) or calendar day (7/30d). The client builds the labels.
+        // hour (today) or calendar day (7/30d). Timestamps are stored in UTC
+        // (app.timezone), so shift to Asia/Manila (UTC+8, no DST) before
+        // bucketing; the client builds the labels.
         $daily = $range !== 'today';
-        $enteredBuckets = $base()->selectRaw(($daily ? 'DATE(enter_at)' : 'HOUR(enter_at)') . ' as bucket, count(*) as c')->groupBy('bucket')->get();
-        $exitedBuckets = $base()->whereNotNull('exit_at')->selectRaw(($daily ? 'DATE(exit_at)' : 'HOUR(exit_at)') . ' as bucket, count(*) as c')->groupBy('bucket')->get();
+        $pht = fn(string $col) => "CONVERT_TZ({$col}, '+00:00', '+08:00')";
+        $enteredBuckets = $base()->selectRaw(($daily ? 'DATE(' : 'HOUR(') . $pht('enter_at') . ') as bucket, count(*) as c')->groupBy('bucket')->get();
+        $exitedBuckets = $base()->whereNotNull('exit_at')->selectRaw(($daily ? 'DATE(' : 'HOUR(') . $pht('exit_at') . ') as bucket, count(*) as c')->groupBy('bucket')->get();
 
         $footTraffic = [
             'daily' => $daily,

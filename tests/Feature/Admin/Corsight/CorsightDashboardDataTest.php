@@ -690,4 +690,41 @@ class CorsightDashboardDataTest extends TestCase
     {
         $this->get('/admin/dashboard/corsight-data')->assertStatus(302);
     }
+
+    /**
+     * <Layer number> (17.0)
+     *
+     * <Processing name> test_foot_traffic_buckets_use_asia_manila_time
+     * <Function> Check that foot-traffic buckets are grouped by Asia/Manila
+     *            (PHT) time, not the stored UTC time. A session at 20:30 UTC
+     *            is 04:30 PHT the next day, so its daily bucket must be the
+     *            PHT day, not the UTC day.
+     *
+     * @return void
+     */
+    public function test_foot_traffic_buckets_use_asia_manila_time()
+    {
+        $admin = $this->createAdminUser();
+        $room = Room::factory()->create(['name' => 'Lobby']);
+        $device = CorsightDevice::factory()->create(['room_id' => $room->id]);
+
+        // 20:30 UTC yesterday == 04:30 PHT today.
+        $enterUtc = now()->subDay()->setTime(20, 30, 0);
+        $this->makeSession($device, [
+            'status' => 'exited',
+            'enter_at' => $enterUtc,
+            'exit_at' => $enterUtc->copy()->addMinutes(5),
+            'last_seen_at' => $enterUtc->copy()->addMinutes(5),
+            'dwell_seconds' => 300,
+        ]);
+
+        $phtDay = $enterUtc->copy()->timezone('Asia/Manila')->toDateString();
+
+        $this->actingAs($admin, 'admin')
+            ->get('/admin/dashboard/corsight-data?range=last_7_days')
+            ->assertOk()
+            ->assertJsonPath('foot_traffic.daily', true)
+            ->assertJsonPath("foot_traffic.entered.{$phtDay}", 1)
+            ->assertJsonPath("foot_traffic.exited.{$phtDay}", 1);
+    }
 }

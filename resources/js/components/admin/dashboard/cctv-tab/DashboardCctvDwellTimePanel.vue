@@ -7,9 +7,11 @@ import { CorsightDwellTime } from '@/types';
 import { Icon } from '@iconify/vue';
 import dayjs from 'dayjs';
 import timezone from 'dayjs/plugin/timezone';
+import utc from 'dayjs/plugin/utc';
 import { computed } from 'vue';
 
 dayjs.extend(timezone);
+dayjs.extend(utc);
 
 const props = defineProps<{
     data: CorsightDwellTime[];

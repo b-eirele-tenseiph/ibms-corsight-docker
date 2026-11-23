@@ -9,9 +9,11 @@ import { CorsightRecentLog } from '@/types';
 import { Icon } from '@iconify/vue';
 import dayjs from 'dayjs';
 import timezone from 'dayjs/plugin/timezone';
+import utc from 'dayjs/plugin/utc';
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 
 dayjs.extend(timezone);
+dayjs.extend(utc);
 
 const props = defineProps<{
     data: CorsightRecentLog[];
