@@ -3,7 +3,7 @@ import { LineChart } from '@/components/shared/charts';
 import { SpinnerIcon } from '@/components/shared/icons/spinner-icon';
 import { StateEmpty } from '@/components/shared/states';
 import { Card } from '@/components/ui/card';
-import { CctvTimeRange, CorsightRecentLog } from '@/types';
+import { CctvTimeRange, CorsightFootTraffic } from '@/types';
 import { Icon } from '@iconify/vue';
 import dayjs from 'dayjs';
 import { computed } from 'vue';
@@ -11,7 +11,7 @@ import { useI18n } from 'vue-i18n';
 
 const props = withDefaults(
     defineProps<{
-        data: CorsightRecentLog[];
+        data: CorsightFootTraffic;
         isLoading: boolean;
         range?: CctvTimeRange;
     }>(),
@@ -22,19 +22,17 @@ const props = withDefaults(
 
 const { t } = useI18n();
 
-// Buckets follow the selected range: Today → 24 hourly points; 7/30 days →
-// one point per calendar day. Every event is an entry (bucketed by enter_at);
-// exits bucket by exit_at.
+// The server returns entered/exited counts bucketed by hour (today) or calendar
+// day (7/30d); the labels are built here.
 const seriesData = computed(() => {
-    if (props.range === 'today') {
+    if (!props.data.daily) {
         const entered = Array<number>(24).fill(0);
         const exited = Array<number>(24).fill(0);
 
-        for (const event of props.data) {
-            entered[dayjs(event.timestamp).hour()] += 1;
-            if (event.exit_at) {
-                exited[dayjs(event.exit_at).hour()] += 1;
-            }
+        for (let hour = 0; hour < 24; hour++) {
+            const key = String(hour).padStart(2, '0');
+            entered[hour] = props.data.entered[key] ?? 0;
+            exited[hour] = props.data.exited[key] ?? 0;
         }
 
         const labels = Array.from({ length: 24 }, (_, hour) => `${String(hour).padStart(2, '0')}:00`);
@@ -46,23 +44,10 @@ const seriesData = computed(() => {
     const dayCount = props.range === 'last_7_days' ? 7 : 30;
     const days = Array.from({ length: dayCount }, (_, index) => {
         const day = dayjs().subtract(dayCount - 1 - index, 'day');
-        return { key: day.format('YYYY-MM-DD'), label: day.format('MMM D'), entered: 0, exited: 0 };
+        const key = day.format('YYYY-MM-DD');
+
+        return { label: day.format('MMM D'), entered: props.data.entered[key] ?? 0, exited: props.data.exited[key] ?? 0 };
     });
-    const bucketIndex = new Map(days.map((day, index) => [day.key, index]));
-
-    const bump = (iso: string, field: 'entered' | 'exited') => {
-        const index = bucketIndex.get(dayjs(iso).format('YYYY-MM-DD'));
-        if (index !== undefined) {
-            days[index][field] += 1;
-        }
-    };
-
-    for (const event of props.data) {
-        bump(event.timestamp, 'entered');
-        if (event.exit_at) {
-            bump(event.exit_at, 'exited');
-        }
-    }
 
     return {
         daily: true,
@@ -70,6 +55,10 @@ const seriesData = computed(() => {
         exited: days.map((day) => [day.label, day.exited]),
     };
 });
+
+const hasData = computed(
+    () => Object.values(props.data.entered).some((count) => count > 0) || Object.values(props.data.exited).some((count) => count > 0),
+);
 
 const busiest = computed(() => {
     let max = 0;
@@ -140,13 +129,17 @@ const chartOption = computed(() => ({
             </div>
         </template>
         <template v-else>
-            <template v-if="data.length > 0">
+            <template v-if="hasData">
                 <div class="min-h-0 flex-1">
                     <LineChart :option="chartOption" :series="chartSeries" />
                 </div>
                 <div v-if="busiest" class="text-secondary-text flex items-center gap-1 text-xs font-semibold">
                     <Icon :icon="seriesData.daily ? 'lucide:calendar' : 'lucide:clock'" class="size-3.5" />
-                    {{ $t(seriesData.daily ? 'page.admin_dashboard.cctv.label.busiest_day' : 'page.admin_dashboard.cctv.label.busiest_hour', { time: busiest }) }}
+                    {{
+                        $t(seriesData.daily ? 'page.admin_dashboard.cctv.label.busiest_day' : 'page.admin_dashboard.cctv.label.busiest_hour', {
+                            time: busiest,
+                        })
+                    }}
                 </div>
             </template>
             <div v-else class="flex flex-1 items-center justify-center">

@@ -23,7 +23,7 @@ withDefaults(
 
 // Empty arrays mean "all" (no filter applied) — the dashboard re-filters live.
 const selectedLocation = defineModel<string[]>('selectedLocation', { default: () => [] });
-const selectedDevices = defineModel<number[]>('selectedDevices', { default: () => [] });
+const selectedDevices = defineModel<string[]>('selectedDevices', { default: () => [] });
 const selectedRange = defineModel<CctvTimeRange>('selectedRange', { default: 'today' });
 
 const filterOpen = ref(false);

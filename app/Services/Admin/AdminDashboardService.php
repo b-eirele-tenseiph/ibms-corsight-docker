@@ -58,6 +58,10 @@ class AdminDashboardService
     //                                  dashboard ranges.
     // corsightRoomLabel         (25.0) Location label shared by rooms and
     //                                  recent logs.
+    // corsightAllowedDevices    (26.0) Resolve location/device filters to the
+    //                                  set of cameras they allow.
+    // corsightBucketMap         (27.0) Map a GROUP BY bucket result to
+    //                                  key=>count for foot traffic.
 
     /**
      * <Layer number> (1.0)
@@ -958,72 +962,163 @@ class AdminDashboardService
      * <Layer number> (22.0)
      *
      * <Processing name> loadCorsightDashboardData
-     * <Function> Load the Corsight CCTV dashboard payload (recent visit
-     *            logs, per-room camera and occupancy summary, per-camera
-     *            dwell time, camera list) for the selected time range.
+     * <Function> Load the Corsight CCTV dashboard payload for the selected
+     *            time range and location/device filters. Returns pre-computed
+     *            aggregates (KPI, demographics, foot traffic, dwell) plus a
+     *            single page of recent events.
      *
      * <Notes> Source is the projected person sessions (one row per camera
      *         visit) and the device registry; raw event context is never
-     *         parsed here. Face crops are returned only for the newest 30
-     *         rows to keep the payload small. $range is one of "today",
-     *         "last_7_days", "last_30_days" (unknown values fall back to
-     *         the 30-day window).
+     *         parsed here. Every aggregate is a GROUP BY / COUNT done in the
+     *         database, so cost no longer scales with the number of sessions
+     *         in the window — only the requested events page is hydrated.
+     *         $range is one of "today", "last_7_days", "last_30_days" (unknown
+     *         values fall back to the 30-day window). $locations are room
+     *         labels and $deviceIds are camera ids; both narrow every
+     *         aggregate and the recent-events page.
      *
      * @param  string  $range
+     * @param  array  $locations
+     * @param  array  $deviceIds
+     * @param  int  $eventsPage
+     * @param  int  $eventsPerPage
      * @return array
      */
-    public function loadCorsightDashboardData(string $range = 'last_30_days'): array
-    {
+    public function loadCorsightDashboardData(
+        string $range = 'last_30_days',
+        array $locations = [],
+        array $deviceIds = [],
+        int $eventsPage = 1,
+        int $eventsPerPage = 20,
+    ): array {
         $windowStart = match ($range) {
             'today' => now()->startOfDay(),
             'last_7_days' => now()->subDays(7),
             default => now()->subDays(30),
         };
 
-        $sessions = CorsightPersonSession::query()
-            ->countable()
-            ->where('enter_at', '>=', $windowStart)
-            ->orderByDesc('enter_at')
-            ->select(['id', 'status', 'enter_at', 'exit_at', 'last_seen_at', 'dwell_seconds', 'gender', 'age_group', 'device_id'])
-            ->with('device:id,name,room_id', 'device.room:id,name')
-            ->get();
+        // All cameras (unfiltered) — used for the filter option lists.
+        $allDevices = CorsightDevice::query()->with('room:id,name')->get();
 
-        $imageIds = $sessions->slice(0, 30)->pluck('id');
-        $images = $imageIds->isEmpty()
-            ? collect()
-            : CorsightPersonSession::query()
-            ->whereIn('id', $imageIds)
-            ->get(['id', 'image'])
-            ->filter(fn($session) => filled($session->image))
-            ->pluck('image', 'id');
+        [$allowedDevices, $hasDeviceFilter] = $this->corsightAllowedDevices($allDevices, $locations, $deviceIds);
+        $allowedDeviceIds = $allowedDevices->pluck('id')->all();
 
-        $devices = CorsightDevice::query()
-            ->with('room:id,name')
-            ->get();
+        // Base session query scoped to the window + device filter. Every
+        // aggregate below is a cheap GROUP BY / COUNT over this.
+        $base = function () use ($windowStart, $allowedDeviceIds, $hasDeviceFilter) {
+            $query = CorsightPersonSession::query()
+                ->countable()
+                ->where('enter_at', '>=', $windowStart);
 
-        $deviceIds = $devices->pluck('id');
+            if ($hasDeviceFilter) {
+                // Qualified so the filter stays unambiguous when the dwell
+                // query joins the per-device "latest" subquery.
+                $query->whereIn('corsight_person_session.device_id', $allowedDeviceIds);
+            }
 
-        $lastActivity = $deviceIds->isEmpty()
+            return $query;
+        };
+
+        // KPI counts.
+        $entered = $base()->count();
+        $exited = $base()->where('status', 'exited')->count();
+        $occupancy = $base()->where('status', 'in')->count();
+
+        // Demographics — gender + age as GROUP BY, re-bucketed in PHP (few rows).
+        $gender = ['female' => 0, 'male' => 0, 'unknown' => 0];
+        foreach ($base()->selectRaw('gender, count(*) as c')->groupBy('gender')->get() as $row) {
+            $gender[$this->mapCorsightGender($row->gender)] += (int) $row->c;
+        }
+
+        $ageBuckets = ['20-29' => 0, '30-39' => 0, '40-49' => 0, '50+' => 0];
+        foreach ($base()->selectRaw('age_group, count(*) as c')->groupBy('age_group')->get() as $row) {
+            if ($bucket = $this->mapCorsightAgeRange($row->age_group)) {
+                $ageBuckets[$bucket] += (int) $row->c;
+            }
+        }
+
+        // Foot traffic — entered by enter_at, exited by exit_at, bucketed by
+        // hour (today) or calendar day (7/30d). The client builds the labels.
+        $daily = $range !== 'today';
+        $enteredBuckets = $base()->selectRaw(($daily ? 'DATE(enter_at)' : 'HOUR(enter_at)') . ' as bucket, count(*) as c')->groupBy('bucket')->get();
+        $exitedBuckets = $base()->whereNotNull('exit_at')->selectRaw(($daily ? 'DATE(exit_at)' : 'HOUR(exit_at)') . ' as bucket, count(*) as c')->groupBy('bucket')->get();
+
+        $footTraffic = [
+            'daily' => $daily,
+            'entered' => $this->corsightBucketMap($enteredBuckets, $daily),
+            'exited' => $this->corsightBucketMap($exitedBuckets, $daily),
+        ];
+
+        // Dwell — per camera: average of completed sessions + the latest closed
+        // session's start/end/duration. Two bounded queries, not a row fetch.
+        $avgByDevice = $base()
+            ->where('status', '!=', 'in')
+            ->whereNotNull('dwell_seconds')
+            ->selectRaw('device_id, avg(dwell_seconds) as a')
+            ->groupBy('device_id')
+            ->get()
+            ->pluck('a', 'device_id');
+
+        $latestSub = (clone $base())
+            ->where('status', '!=', 'in')
+            ->select('device_id', DB::raw('max(enter_at) as max_enter'))
+            ->groupBy('device_id');
+
+        $latestByDevice = (clone $base())
+            ->where('status', '!=', 'in')
+            ->joinSub($latestSub, 'latest', function ($join) {
+                $join->on('corsight_person_session.device_id', '=', 'latest.device_id')
+                    ->on('corsight_person_session.enter_at', '=', 'latest.max_enter');
+            })
+            ->select('corsight_person_session.device_id', 'corsight_person_session.enter_at', 'corsight_person_session.exit_at', 'corsight_person_session.last_seen_at')
+            ->get()
+            ->keyBy('device_id');
+
+        $dwellItems = $latestByDevice
+            ->map(function ($latest) use ($avgByDevice, $allDevices) {
+                $device = $allDevices->firstWhere('id', $latest->device_id);
+
+                if ($device === null) {
+                    return null;
+                }
+
+                $endAt = $latest->exit_at ?? $latest->last_seen_at ?? now();
+
+                return [
+                    'device_id' => $latest->device_id,
+                    'device_name' => $device->name,
+                    'room' => $this->corsightRoomLabel($device),
+                    'average_dwell_seconds' => (int) round((float) $avgByDevice->get($latest->device_id, 0)),
+                    'start' => $latest->enter_at?->toIso8601ZuluString(),
+                    'end' => $endAt?->toIso8601ZuluString(),
+                    'duration_seconds' => (int) abs($endAt->diffInSeconds($latest->enter_at)),
+                ];
+            })
+            ->filter()
+            ->values();
+
+        $overallDwellAverage = $dwellItems->isEmpty() ? 0 : (int) round($dwellItems->avg('average_dwell_seconds'));
+
+        // Per-room camera/occupancy summary (unfiltered) for the KPI + the
+        // Location filter options.
+        $lastActivity = $allDevices->isEmpty()
             ? collect()
             : CorsightDeviceData::query()
-            ->whereIn('device_id', $deviceIds)
+            ->whereIn('device_id', $allDevices->pluck('id'))
             ->groupBy('device_id')
             ->get(['device_id', DB::raw('max(received_at) as last_at')])
             ->pluck('last_at', 'device_id');
 
         $staleBefore = now()->subMinutes((int) config('corsight.health_stale_minutes', 30));
 
-        $openByDevice = $deviceIds->isEmpty()
-            ? collect()
-            : CorsightPersonSession::query()
-            ->countable()
+        $openByDevice = $base()
             ->where('status', 'in')
-            ->whereIn('device_id', $deviceIds)
-            ->get(['device_id'])
+            ->selectRaw('device_id, count(*) as c')
             ->groupBy('device_id')
-            ->map->count();
+            ->get()
+            ->pluck('c', 'device_id');
 
-        $rooms = $devices
+        $rooms = $allDevices
             ->groupBy(fn($device) => $this->corsightRoomLabel($device))
             ->map(function ($group) use ($lastActivity, $staleBefore, $openByDevice) {
                 return [
@@ -1038,35 +1133,31 @@ class AdminDashboardService
             })
             ->values();
 
-        // Per camera (device) so the dashboard's device filter can narrow it.
-        $dwellTime = $sessions
-            ->filter(fn($session) => $session->device !== null)
-            ->groupBy(fn($session) => $session->device_id)
-            ->map(function ($group) {
-                $closed = $group->where('status', '!=', 'in');
-                $completed = $closed->whereNotNull('dwell_seconds');
-                $latest = $closed->sortByDesc('enter_at')->first() ?? $group->sortByDesc('enter_at')->first();
-                $endAt = $latest ? ($latest->exit_at ?? $latest->last_seen_at ?? now()) : null;
+        $kpi = [
+            'entered' => $entered,
+            'exited' => $exited,
+            'occupancy' => $occupancy,
+            'active_cameras' => $allowedDevices->filter(
+                fn($device) => $lastActivity->has($device->id)
+                    && Carbon::parse($lastActivity->get($device->id))->gte($staleBefore)
+            )->count(),
+            'total_cameras' => $allowedDevices->count(),
+        ];
 
-                return [
-                    'device_id' => $group->first()->device_id,
-                    'device_name' => $group->first()->device?->name,
-                    'room' => $this->corsightRoomLabel($group->first()->device),
-                    'average_dwell_seconds' => $completed->isEmpty() ? 0 : (int) round($completed->avg('dwell_seconds')),
-                    'start' => $latest?->enter_at?->toIso8601ZuluString(),
-                    'end' => $endAt?->toIso8601ZuluString(),
-                    'duration_seconds' => $latest ? (int) abs($endAt->diffInSeconds($latest->enter_at)) : 0,
-                ];
-            })
-            ->values();
+        // Freshness of the data, not the request — the newest session in the
+        // window is the freshest record.
+        $lastUpdated = $base()->max('enter_at');
 
-        return [
-            // Freshness of the data, not the request — sessions are ordered
-            // enter_at desc, so the first row is the newest record.
-            'last_updated' => $sessions->isEmpty() ? null : $sessions->first()->enter_at?->toIso8601ZuluString(),
-            'recent_logs' => $sessions->map(fn($session) => [
+        // Recent events — a single page only; the client scrolls for more.
+        $events = $base()
+            ->orderByDesc('enter_at')
+            ->forPage($eventsPage, $eventsPerPage)
+            ->select(['id', 'status', 'enter_at', 'exit_at', 'image', 'gender', 'age_group', 'device_id'])
+            ->with('device:id,name,room_id', 'device.room:id,name')
+            ->get()
+            ->map(fn($session) => [
                 'id' => $session->id,
-                'image' => $images->has($session->id) ? 'data:image/jpeg;base64,' . $images->get($session->id) : null,
+                'image' => filled($session->image) ? 'data:image/jpeg;base64,' . $session->image : null,
                 'gender' => $this->mapCorsightGender($session->gender),
                 'age_range' => $this->mapCorsightAgeRange($session->age_group),
                 'direction' => $session->status === 'in' ? 'entered' : 'exited',
@@ -1075,14 +1166,37 @@ class AdminDashboardService
                 'room' => $session->device ? $this->corsightRoomLabel($session->device) : null,
                 'timestamp' => $session->enter_at?->toIso8601ZuluString(),
                 'exit_at' => $session->exit_at?->toIso8601ZuluString(),
-            ])->all(),
+            ]);
+
+        return [
+            'last_updated' => $lastUpdated ? Carbon::parse($lastUpdated)->toIso8601ZuluString() : null,
+            'kpi' => $kpi,
+            'demographics' => [
+                'total' => $entered,
+                'gender' => $gender,
+                'age' => array_map(
+                    fn($r) => ['range' => $r, 'count' => $ageBuckets[$r]],
+                    array_keys($ageBuckets),
+                ),
+            ],
+            'foot_traffic' => $footTraffic,
+            'dwell' => [
+                'items' => $dwellItems->all(),
+                'average' => $overallDwellAverage,
+            ],
             'rooms' => $rooms->all(),
-            'devices' => $devices->sortBy('name')->map(fn($device) => [
+            'devices' => $allDevices->sortBy('name')->map(fn($device) => [
                 'id' => $device->id,
                 'name' => $device->name,
                 'room' => $this->corsightRoomLabel($device),
             ])->values()->all(),
-            'dwell_time' => $dwellTime->all(),
+            'recent_events' => [
+                'items' => $events->all(),
+                'total' => $entered,
+                'page' => $eventsPage,
+                'per_page' => $eventsPerPage,
+                'has_more' => $entered > $eventsPage * $eventsPerPage,
+            ],
         ];
     }
 
@@ -1152,5 +1266,66 @@ class AdminDashboardService
     private function corsightRoomLabel(CorsightDevice $device): string
     {
         return $device->room?->name ?? $device->name;
+    }
+
+    /**
+     * <Layer number> (26.0)
+     *
+     * <Processing name> corsightAllowedDevices
+     * <Function> Resolve the location (room label) and device (camera id)
+     *            filters to the set of cameras they allow.
+     *
+     * <Notes> An empty pair of filters means "all cameras". When both are
+     *         given they intersect (a camera must match both).
+     *
+     * @param  \Illuminate\Support\Collection<int, \App\Models\CorsightDevice>  $allDevices
+     * @param  array  $locations
+     * @param  array  $deviceIds
+     * @return array{0: \Illuminate\Support\Collection<int, \App\Models\CorsightDevice>, 1: bool}
+     */
+    private function corsightAllowedDevices(Collection $allDevices, array $locations, array $deviceIds): array
+    {
+        $deviceIds = array_values(array_filter($deviceIds, fn($value) => filled($value)));
+        $locations = array_values(array_filter(array_map('trim', $locations), fn($value) => $value !== ''));
+
+        if ($deviceIds === [] && $locations === []) {
+            return [$allDevices, false];
+        }
+
+        $allowed = $allDevices;
+
+        if ($deviceIds !== []) {
+            $allowed = $allowed->whereIn('id', $deviceIds);
+        }
+
+        if ($locations !== []) {
+            $allowed = $allowed->filter(fn($device) => in_array($this->corsightRoomLabel($device), $locations, true));
+        }
+
+        return [$allowed, true];
+    }
+
+    /**
+     * <Layer number> (27.0)
+     *
+     * <Processing name> corsightBucketMap
+     * <Function> Turn a GROUP BY bucket result into a key=>count map. Hour
+     *            buckets are zero-padded ("08"); day buckets are ISO dates.
+     *
+     * @param  \Illuminate\Support\Collection  $rows
+     * @param  bool  $daily
+     * @return array<string, int>
+     */
+    private function corsightBucketMap(Collection $rows, bool $daily): array
+    {
+        return $rows
+            ->mapWithKeys(function ($row) use ($daily) {
+                $key = $daily
+                    ? Carbon::parse($row->bucket)->format('Y-m-d')
+                    : str_pad((string) $row->bucket, 2, '0', STR_PAD_LEFT);
+
+                return [$key => (int) $row->c];
+            })
+            ->all();
     }
 }

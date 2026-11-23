@@ -25,16 +25,20 @@ const refreshTimer = ref<ReturnType<typeof setTimeout> | null>(null);
 // Shared with DashboardTabLayout's toolbar — the page owns the single
 // composable instance so the filters and live badge stay in sync.
 const {
-    filteredEvents,
-    filteredDwell,
-    peopleCount,
+    kpi,
     demographics,
-    overallDwellAverage,
+    footTraffic,
+    dwellItems,
+    dwellAverage,
+    recentEvents,
+    eventsHasMore,
+    isLoadingMore,
     isLoading,
     selectedRange,
     startLiveTicker,
     stopLiveTicker,
-    fetchCorsightData,
+    fetchDashboard,
+    loadMoreEvents,
 } = props.corsight;
 
 const cancelScheduledRefresh = () => {
@@ -48,7 +52,7 @@ const scheduleRefresh = () => {
     cancelScheduledRefresh();
     refreshTimer.value = setTimeout(() => {
         refreshTimer.value = null;
-        fetchCorsightData({ silent: true });
+        fetchDashboard({ silent: true });
     }, REFRESH_DEBOUNCE_MS);
 };
 
@@ -73,7 +77,7 @@ onMounted(() => {
         );
     }
 
-    fetchCorsightData();
+    fetchDashboard();
     startLiveTicker();
     if (props.active) {
         listenCorsight();
@@ -94,7 +98,7 @@ watch(
     (isActive) => {
         if (isActive) {
             listenCorsight();
-            fetchCorsightData({ silent: true });
+            fetchDashboard({ silent: true });
         } else {
             stopCorsight();
             cancelScheduledRefresh();
@@ -115,7 +119,7 @@ watch(
     <div class="bg-background p-1">
         <!-- KPI strip -->
         <div class="px-1.5 pt-1">
-            <CctvPeopleCountPanel :data="peopleCount" :is-loading="isLoading" />
+            <CctvPeopleCountPanel :data="kpi" :is-loading="isLoading" />
         </div>
 
         <!-- Grid -->
@@ -128,7 +132,7 @@ watch(
                     h: position.dwellTimePosition.h,
                 }"
             >
-                <CctvDwellTimePanel :data="filteredDwell" :average="overallDwellAverage" :is-loading="isLoading" />
+                <CctvDwellTimePanel :data="dwellItems" :average="dwellAverage" :is-loading="isLoading" />
             </GridItemLayout>
 
             <GridItemLayout
@@ -150,7 +154,7 @@ watch(
                     h: position.footTrafficPosition.h,
                 }"
             >
-                <CctvFootTrafficPanel :data="filteredEvents" :is-loading="isLoading" :range="selectedRange" />
+                <CctvFootTrafficPanel :data="footTraffic" :is-loading="isLoading" :range="selectedRange" />
             </GridItemLayout>
 
             <GridItemLayout
@@ -161,7 +165,13 @@ watch(
                     h: position.recentLogPosition.h,
                 }"
             >
-                <CctvRecentLogPanel :data="filteredEvents" :is-loading="isLoading" />
+                <CctvRecentLogPanel
+                    :data="recentEvents"
+                    :is-loading="isLoading"
+                    :has-more="eventsHasMore"
+                    :is-loading-more="isLoadingMore"
+                    :on-load-more="loadMoreEvents"
+                />
             </GridItemLayout>
         </div>
     </div>

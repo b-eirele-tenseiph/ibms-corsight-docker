@@ -22,8 +22,8 @@ class CorsightDashboardDataTest extends TestCase
     // makeDiaryRow                       (2.0) Create a diary row for a device.
     // test_returns_corsight_dashboard_payload_shape (3.0)
     // test_excludes_sessions_outside_30_day_window (4.0)
-    // test_returns_all_sessions_in_window_without_cap (5.0)
-    // test_returns_images_only_for_newest_thirty_sessions (6.0)
+    // test_paginates_recent_events_and_reports_total (5.0)
+    // test_returns_images_for_recent_events_page (6.0)
     // test_filters_today_range           (7.0)
     // test_filters_seven_day_range       (8.0)
     // test_maps_gender_values            (9.0)
@@ -31,7 +31,9 @@ class CorsightDashboardDataTest extends TestCase
     // test_direction_reflects_session_status (11.0)
     // test_groups_rooms_by_camera_location_and_counts (12.0)
     // test_computes_dwell_time_per_camera  (13.0)
-    // test_requires_admin_authentication (14.0)
+    // test_filters_recent_events_and_aggregates_by_device (14.0)
+    // test_filters_recent_events_and_aggregates_by_location (15.0)
+    // test_requires_admin_authentication (16.0)
 
     /**
      * <Layer number> (1.0)
@@ -86,7 +88,9 @@ class CorsightDashboardDataTest extends TestCase
      *
      * <Processing name> test_returns_corsight_dashboard_payload_shape
      * <Function> Check that the endpoint returns the CCTV dashboard payload
-     *            shape with the room label and prefixed face crop.
+     *            shape: aggregates (kpi, demographics, foot traffic, dwell)
+     *            plus a paginated recent-events list, with the room label and
+     *            prefixed face crop.
      *
      * @return void
      */
@@ -111,27 +115,80 @@ class CorsightDashboardDataTest extends TestCase
             ->assertOk()
             ->assertJsonStructure([
                 'last_updated',
-                'recent_logs' => [[
-                    'id', 'image', 'gender', 'age_range', 'direction', 'device_id', 'device_name', 'room', 'timestamp', 'exit_at',
-                ]],
+                'kpi' => [
+                    'entered',
+                    'exited',
+                    'occupancy',
+                    'active_cameras',
+                    'total_cameras',
+                ],
+                'demographics' => [
+                    'total',
+                    'gender' => ['female', 'male', 'unknown'],
+                    'age' => [[
+                        'range',
+                        'count',
+                    ]],
+                ],
+                'foot_traffic' => [
+                    'daily',
+                    'entered',
+                    'exited',
+                ],
+                'dwell' => [
+                    'average',
+                    'items' => [[
+                        'device_id',
+                        'device_name',
+                        'room',
+                        'average_dwell_seconds',
+                        'start',
+                        'end',
+                        'duration_seconds',
+                    ]],
+                ],
                 'rooms' => [[
-                    'name', 'active_cameras', 'total_cameras', 'occupancy',
+                    'name',
+                    'active_cameras',
+                    'total_cameras',
+                    'occupancy',
                 ]],
                 'devices' => [[
-                    'id', 'name', 'room',
+                    'id',
+                    'name',
+                    'room',
                 ]],
-                'dwell_time' => [[
-                    'device_id', 'device_name', 'room', 'average_dwell_seconds', 'start', 'end', 'duration_seconds',
-                ]],
+                'recent_events' => [
+                    'total',
+                    'page',
+                    'per_page',
+                    'has_more',
+                    'items' => [[
+                        'id',
+                        'image',
+                        'gender',
+                        'age_range',
+                        'direction',
+                        'device_id',
+                        'device_name',
+                        'room',
+                        'timestamp',
+                        'exit_at',
+                    ]],
+                ],
             ]);
 
         $this->actingAs($admin, 'admin')
             ->getJson('/admin/dashboard/corsight-data')
             ->assertOk()
-            ->assertJsonPath('recent_logs.0.image', 'data:image/jpeg;base64,ABC123')
-            ->assertJsonPath('recent_logs.0.device_id', $device->id)
-            ->assertJsonPath('recent_logs.0.device_name', $device->name)
-            ->assertJsonPath('recent_logs.0.room', 'Lobby')
+            ->assertJsonPath('recent_events.items.0.image', 'data:image/jpeg;base64,ABC123')
+            ->assertJsonPath('recent_events.items.0.device_id', $device->id)
+            ->assertJsonPath('recent_events.items.0.device_name', $device->name)
+            ->assertJsonPath('recent_events.items.0.room', 'Lobby')
+            ->assertJsonPath('kpi.entered', 1)
+            ->assertJsonPath('kpi.exited', 1)
+            ->assertJsonPath('demographics.total', 1)
+            ->assertJsonPath('demographics.gender.male', 1)
             ->assertJsonPath('rooms.0.name', 'Lobby')
             ->assertJsonPath('rooms.0.total_cameras', 1)
             ->assertJsonPath('rooms.0.active_cameras', 0)
@@ -139,7 +196,7 @@ class CorsightDashboardDataTest extends TestCase
             ->assertJsonPath('devices.0.id', $device->id)
             ->assertJsonPath('devices.0.name', $device->name)
             ->assertJsonPath('devices.0.room', 'Lobby')
-            ->assertJsonPath('dwell_time.0.device_id', $device->id);
+            ->assertJsonPath('dwell.items.0.device_id', $device->id);
     }
 
     /**
@@ -173,20 +230,20 @@ class CorsightDashboardDataTest extends TestCase
         $this->actingAs($admin, 'admin')
             ->getJson('/admin/dashboard/corsight-data')
             ->assertOk()
-            ->assertJsonPath('recent_logs.0.id', $recent->id)
-            ->assertJsonCount(1, 'recent_logs');
+            ->assertJsonPath('recent_events.items.0.id', $recent->id)
+            ->assertJsonCount(1, 'recent_events.items');
     }
 
     /**
      * <Layer number> (5.0)
      *
-     * <Processing name> test_returns_all_sessions_in_window_without_cap
-     * <Function> Check that every session inside the 30-day window is
-     *            returned — no row cap.
+     * <Processing name> test_paginates_recent_events_and_reports_total
+     * <Function> Check that the recent-events list is paginated (20 per page)
+     *            while the total still reflects every session in the window.
      *
      * @return void
      */
-    public function test_returns_all_sessions_in_window_without_cap()
+    public function test_paginates_recent_events_and_reports_total()
     {
         $admin = $this->createAdminUser();
         $device = CorsightDevice::factory()->create();
@@ -204,24 +261,35 @@ class CorsightDashboardDataTest extends TestCase
         $this->actingAs($admin, 'admin')
             ->getJson('/admin/dashboard/corsight-data')
             ->assertOk()
-            ->assertJsonCount(502, 'recent_logs');
+            ->assertJsonCount(20, 'recent_events.items')
+            ->assertJsonPath('recent_events.total', 502)
+            ->assertJsonPath('recent_events.per_page', 20)
+            ->assertJsonPath('recent_events.has_more', true);
+
+        // The next page is a disjoint slice, and aggregates are uncapped.
+        $this->actingAs($admin, 'admin')
+            ->getJson('/admin/dashboard/corsight-data?page=2')
+            ->assertOk()
+            ->assertJsonCount(20, 'recent_events.items')
+            ->assertJsonPath('recent_events.page', 2)
+            ->assertJsonPath('kpi.entered', 502);
     }
 
     /**
      * <Layer number> (6.0)
      *
-     * <Processing name> test_returns_images_only_for_newest_thirty_sessions
-     * <Function> Check that face crops are returned for the newest 30 rows
-     *            only, with the data-URI prefix, and null afterwards.
+     * <Processing name> test_returns_images_for_recent_events_page
+     * <Function> Check that the face crops for the requested events page are
+     *            returned with the data-URI prefix.
      *
      * @return void
      */
-    public function test_returns_images_only_for_newest_thirty_sessions()
+    public function test_returns_images_for_recent_events_page()
     {
         $admin = $this->createAdminUser();
         $device = CorsightDevice::factory()->create();
 
-        for ($i = 34; $i >= 0; $i--) {
+        for ($i = 24; $i >= 0; $i--) {
             $this->makeSession($device, [
                 'status' => 'exited',
                 'enter_at' => now()->subMinutes($i * 2),
@@ -235,10 +303,10 @@ class CorsightDashboardDataTest extends TestCase
         $this->actingAs($admin, 'admin')
             ->getJson('/admin/dashboard/corsight-data')
             ->assertOk()
-            ->assertJsonPath('recent_logs.0.image', 'data:image/jpeg;base64,IMG-0')
-            ->assertJsonPath('recent_logs.29.image', 'data:image/jpeg;base64,IMG-29')
-            ->assertJsonPath('recent_logs.30.image', null)
-            ->assertJsonPath('recent_logs.34.image', null);
+            ->assertJsonCount(20, 'recent_events.items')
+            ->assertJsonPath('recent_events.items.0.image', 'data:image/jpeg;base64,IMG-0')
+            ->assertJsonPath('recent_events.items.19.image', 'data:image/jpeg;base64,IMG-19')
+            ->assertJsonPath('recent_events.has_more', true);
     }
 
     /**
@@ -273,8 +341,8 @@ class CorsightDashboardDataTest extends TestCase
         $this->actingAs($admin, 'admin')
             ->getJson('/admin/dashboard/corsight-data?range=today')
             ->assertOk()
-            ->assertJsonCount(1, 'recent_logs')
-            ->assertJsonPath('recent_logs.0.id', $today->id);
+            ->assertJsonCount(1, 'recent_events.items')
+            ->assertJsonPath('recent_events.items.0.id', $today->id);
     }
 
     /**
@@ -309,8 +377,8 @@ class CorsightDashboardDataTest extends TestCase
         $this->actingAs($admin, 'admin')
             ->getJson('/admin/dashboard/corsight-data?range=last_7_days')
             ->assertOk()
-            ->assertJsonCount(1, 'recent_logs')
-            ->assertJsonPath('recent_logs.0.id', $recent->id);
+            ->assertJsonCount(1, 'recent_events.items')
+            ->assertJsonPath('recent_events.items.0.id', $recent->id);
     }
 
     /**
@@ -318,7 +386,8 @@ class CorsightDashboardDataTest extends TestCase
      *
      * <Processing name> test_maps_gender_values
      * <Function> Check that raw Fortify gender outcomes map to the
-     *            dashboard enum (unknown as the fallback).
+     *            dashboard enum (unknown as the fallback), both in the
+     *            recent events and the demographics aggregate.
      *
      * @return void
      */
@@ -343,10 +412,13 @@ class CorsightDashboardDataTest extends TestCase
         $this->actingAs($admin, 'admin')
             ->getJson('/admin/dashboard/corsight-data')
             ->assertOk()
-            ->assertJsonPath('recent_logs.0.gender', 'male')
-            ->assertJsonPath('recent_logs.1.gender', 'female')
-            ->assertJsonPath('recent_logs.2.gender', 'unknown')
-            ->assertJsonPath('recent_logs.3.gender', 'unknown');
+            ->assertJsonPath('recent_events.items.0.gender', 'male')
+            ->assertJsonPath('recent_events.items.1.gender', 'female')
+            ->assertJsonPath('recent_events.items.2.gender', 'unknown')
+            ->assertJsonPath('recent_events.items.3.gender', 'unknown')
+            ->assertJsonPath('demographics.gender.male', 1)
+            ->assertJsonPath('demographics.gender.female', 1)
+            ->assertJsonPath('demographics.gender.unknown', 2);
     }
 
     /**
@@ -379,10 +451,14 @@ class CorsightDashboardDataTest extends TestCase
         $this->actingAs($admin, 'admin')
             ->getJson('/admin/dashboard/corsight-data')
             ->assertOk()
-            ->assertJsonPath('recent_logs.0.age_range', '20-29')
-            ->assertJsonPath('recent_logs.1.age_range', '30-39')
-            ->assertJsonPath('recent_logs.2.age_range', '50+')
-            ->assertJsonPath('recent_logs.3.age_range', null);
+            ->assertJsonPath('recent_events.items.0.age_range', '20-29')
+            ->assertJsonPath('recent_events.items.1.age_range', '30-39')
+            ->assertJsonPath('recent_events.items.2.age_range', '50+')
+            ->assertJsonPath('recent_events.items.3.age_range', null)
+            ->assertJsonPath('demographics.age.0.range', '20-29')
+            ->assertJsonPath('demographics.age.0.count', 1)
+            ->assertJsonPath('demographics.age.3.range', '50+')
+            ->assertJsonPath('demographics.age.3.count', 1);
     }
 
     /**
@@ -420,10 +496,10 @@ class CorsightDashboardDataTest extends TestCase
         $this->actingAs($admin, 'admin')
             ->getJson('/admin/dashboard/corsight-data')
             ->assertOk()
-            ->assertJsonPath('recent_logs.0.id', $exited->id)
-            ->assertJsonPath('recent_logs.0.direction', 'exited')
-            ->assertJsonPath('recent_logs.1.direction', 'exited')
-            ->assertJsonPath('recent_logs.2.direction', 'entered');
+            ->assertJsonPath('recent_events.items.0.id', $exited->id)
+            ->assertJsonPath('recent_events.items.0.direction', 'exited')
+            ->assertJsonPath('recent_events.items.1.direction', 'exited')
+            ->assertJsonPath('recent_events.items.2.direction', 'entered');
     }
 
     /**
@@ -507,16 +583,102 @@ class CorsightDashboardDataTest extends TestCase
         $this->actingAs($admin, 'admin')
             ->getJson('/admin/dashboard/corsight-data')
             ->assertOk()
-            ->assertJsonCount(1, 'dwell_time')
-            ->assertJsonPath('dwell_time.0.room', 'Lobby')
-            ->assertJsonPath('dwell_time.0.average_dwell_seconds', 1050)
-            ->assertJsonPath('dwell_time.0.start', $latest->enter_at->toIso8601ZuluString())
-            ->assertJsonPath('dwell_time.0.end', $latest->exit_at->toIso8601ZuluString())
-            ->assertJsonPath('dwell_time.0.duration_seconds', 300);
+            ->assertJsonCount(1, 'dwell.items')
+            ->assertJsonPath('dwell.items.0.room', 'Lobby')
+            ->assertJsonPath('dwell.items.0.average_dwell_seconds', 1050)
+            ->assertJsonPath('dwell.items.0.start', $latest->enter_at->toIso8601ZuluString())
+            ->assertJsonPath('dwell.items.0.end', $latest->exit_at->toIso8601ZuluString())
+            ->assertJsonPath('dwell.items.0.duration_seconds', 300)
+            ->assertJsonPath('dwell.average', 1050);
     }
 
     /**
      * <Layer number> (14.0)
+     *
+     * <Processing name> test_filters_recent_events_and_aggregates_by_device
+     * <Function> Check that ?device[] narrows both the recent-events list and
+     *            the aggregates to the selected camera.
+     *
+     * @return void
+     */
+    public function test_filters_recent_events_and_aggregates_by_device()
+    {
+        $admin = $this->createAdminUser();
+        $deviceA = CorsightDevice::factory()->create();
+        $deviceB = CorsightDevice::factory()->create();
+
+        $a = $this->makeSession($deviceA, [
+            'status' => 'exited',
+            'enter_at' => now()->subMinutes(10),
+            'exit_at' => now()->subMinutes(5),
+            'last_seen_at' => now()->subMinutes(5),
+            'dwell_seconds' => 300,
+            'gender' => 'male',
+        ]);
+        $this->makeSession($deviceB, [
+            'status' => 'exited',
+            'enter_at' => now()->subMinutes(8),
+            'exit_at' => now()->subMinutes(3),
+            'last_seen_at' => now()->subMinutes(3),
+            'dwell_seconds' => 100,
+            'gender' => 'female',
+        ]);
+
+        $this->actingAs($admin, 'admin')
+            ->getJson('/admin/dashboard/corsight-data?device[]=' . $deviceA->id)
+            ->assertOk()
+            ->assertJsonCount(1, 'recent_events.items')
+            ->assertJsonPath('recent_events.items.0.id', $a->id)
+            ->assertJsonPath('kpi.entered', 1)
+            ->assertJsonPath('kpi.total_cameras', 1)
+            ->assertJsonPath('demographics.total', 1)
+            ->assertJsonPath('demographics.gender.male', 1)
+            ->assertJsonPath('demographics.gender.female', 0);
+    }
+
+    /**
+     * <Layer number> (15.0)
+     *
+     * <Processing name> test_filters_recent_events_and_aggregates_by_location
+     * <Function> Check that ?location[] narrows both the recent-events list
+     *            and the aggregates to the selected room.
+     *
+     * @return void
+     */
+    public function test_filters_recent_events_and_aggregates_by_location()
+    {
+        $admin = $this->createAdminUser();
+        $lobby = Room::factory()->create(['name' => 'Lobby']);
+        $hall = Room::factory()->create(['name' => 'Hall']);
+        $lobbyDevice = CorsightDevice::factory()->create(['room_id' => $lobby->id]);
+        $hallDevice = CorsightDevice::factory()->create(['room_id' => $hall->id]);
+
+        $lobbySession = $this->makeSession($lobbyDevice, [
+            'status' => 'exited',
+            'enter_at' => now()->subMinutes(10),
+            'exit_at' => now()->subMinutes(5),
+            'last_seen_at' => now()->subMinutes(5),
+            'dwell_seconds' => 300,
+        ]);
+        $this->makeSession($hallDevice, [
+            'status' => 'exited',
+            'enter_at' => now()->subMinutes(8),
+            'exit_at' => now()->subMinutes(3),
+            'last_seen_at' => now()->subMinutes(3),
+            'dwell_seconds' => 100,
+        ]);
+
+        $this->actingAs($admin, 'admin')
+            ->getJson('/admin/dashboard/corsight-data?location[]=' . rawurlencode('Lobby'))
+            ->assertOk()
+            ->assertJsonCount(1, 'recent_events.items')
+            ->assertJsonPath('recent_events.items.0.id', $lobbySession->id)
+            ->assertJsonPath('kpi.total_cameras', 1)
+            ->assertJsonPath('kpi.entered', 1);
+    }
+
+    /**
+     * <Layer number> (16.0)
      *
      * <Processing name> test_requires_admin_authentication
      * <Function> Check that unauthenticated visitors are redirected away

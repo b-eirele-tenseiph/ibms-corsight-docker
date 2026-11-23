@@ -357,12 +357,20 @@ class DashboardController extends Controller
      * <Processing name> corsightData
      * <Function> Load Corsight people-counting data for the CCTV
      *            dashboard tab, scoped to the ?range= window
-     *            (today | last_7_days | last_30_days).
+     *            (today | last_7_days | last_30_days), ?location[] room
+     *            labels, ?device[] camera ids, and ?page= for the recent
+     *            events list.
      *
      * @return \Illuminate\Http\JsonResponse
      */
     public function corsightData(Request $request): JsonResponse
     {
-        return response()->json($this->service->loadCorsightDashboardData($request->query('range', 'last_30_days')));
+        return response()->json($this->service->loadCorsightDashboardData(
+            (string) $request->query('range', 'last_30_days'),
+            $request->query('location', []),
+            $request->query('device', []),
+            max(1, (int) $request->query('page', 1)),
+            20,
+        ));
     }
 }

@@ -8,11 +8,14 @@ import { useBreakpoints } from '@/composables/useBreakpoints';
 import { CorsightRecentLog } from '@/types';
 import { Icon } from '@iconify/vue';
 import dayjs from 'dayjs';
-import { computed } from 'vue';
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 
 const props = defineProps<{
     data: CorsightRecentLog[];
     isLoading: boolean;
+    hasMore: boolean;
+    isLoadingMore: boolean;
+    onLoadMore: () => void;
 }>();
 
 const { isExtraSmallMobile, isTablet, isMobile, isSmallMobile } = useBreakpoints();
@@ -38,6 +41,50 @@ const formatTime = (timestamp: string) => {
 const isEntered = (log: CorsightRecentLog) => log.direction === 'entered';
 
 const columns = computed(() => ['time', 'camera_location', 'photo', 'gender', 'age_group', 'status']);
+
+// Infinite scroll — load the next page when the viewport nears its bottom.
+const areaRef = ref<InstanceType<typeof ScrollArea> | null>(null);
+let scrollEl: HTMLElement | null = null;
+let scrollHandler: (() => void) | null = null;
+
+const detachScroll = () => {
+    if (scrollEl && scrollHandler) {
+        scrollEl.removeEventListener('scroll', scrollHandler);
+    }
+    scrollEl = null;
+    scrollHandler = null;
+};
+
+const attachScroll = () => {
+    detachScroll();
+    scrollEl = (areaRef.value?.$el as HTMLElement | undefined)?.querySelector('[data-slot="scroll-area-viewport"]') as HTMLElement | null;
+
+    if (!scrollEl) {
+        return;
+    }
+
+    scrollHandler = () => {
+        if (!scrollEl) return;
+        if (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 80) {
+            props.onLoadMore();
+        }
+    };
+    scrollEl.addEventListener('scroll', scrollHandler);
+};
+
+// The viewport only exists once the list has rows, so (re)attach then.
+watch(
+    () => props.data.length,
+    (length) => {
+        if (length > 0) {
+            nextTick(attachScroll);
+        } else {
+            detachScroll();
+        }
+    },
+);
+
+onUnmounted(detachScroll);
 </script>
 
 <template>
@@ -60,7 +107,7 @@ const columns = computed(() => ['time', 'camera_location', 'photo', 'gender', 'a
         </template>
         <template v-else>
             <div v-if="data?.length > 0" class="h-full overflow-hidden px-2">
-                <ScrollArea class="h-full">
+                <ScrollArea ref="areaRef" class="h-full">
                     <Table class="table-main table-fixed">
                         <TableHeader v-if="!isExtraSmallMobile" class="table-header fluid-text-xs-sm">
                             <template v-for="(log, index) in tableData" :key="log.id ?? index">
@@ -109,6 +156,13 @@ const columns = computed(() => ['time', 'camera_location', 'photo', 'gender', 'a
                                                 : $t('page.admin_dashboard.cctv.label.exited_badge')
                                         }}
                                     </span>
+                                </TableCell>
+                            </TableRow>
+                            <TableRow v-if="isLoadingMore" class="table-body-row">
+                                <TableCell :colspan="columns.length" class="h-10">
+                                    <div class="flex items-center justify-center">
+                                        <SpinnerIcon />
+                                    </div>
                                 </TableCell>
                             </TableRow>
                         </TableBody>

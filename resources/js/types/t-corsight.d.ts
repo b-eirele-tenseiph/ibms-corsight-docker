@@ -55,4 +55,10 @@ export interface CorsightDemographics {
     }[];
 }
 
+export interface CorsightFootTraffic {
+    daily: boolean;
+    entered: Record<string, number>;
+    exited: Record<string, number>;
+}
+
 export type CctvTimeRange = 'today' | 'last_7_days' | 'last_30_days';
