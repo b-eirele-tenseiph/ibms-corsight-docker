@@ -91,7 +91,7 @@ export function useCorsightMonitoring() {
         }
 
         try {
-            const { data } = await axios.get(corsightData.url({ ...filterParams(), page: 1 }));
+            const { data } = await axios.get(corsightData.url({ query: { ...filterParams(), page: 1 } }));
 
             // Fall back to empty shapes so a stale/malformed payload can never
             // push `undefined` into a ref and crash the panels' `.length` reads.
@@ -122,7 +122,7 @@ export function useCorsightMonitoring() {
         isLoadingMore.value = true;
 
         try {
-            const { data } = await axios.get(corsightData.url({ ...filterParams(), page: eventsPage.value + 1 }));
+            const { data } = await axios.get(corsightData.url({ query: { ...filterParams(), page: eventsPage.value + 1 } }));
 
             recentEvents.value = [...recentEvents.value, ...(data.recent_events?.items ?? [])];
             eventsPage.value = data.recent_events?.page ?? eventsPage.value;
