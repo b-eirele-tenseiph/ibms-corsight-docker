@@ -6,7 +6,10 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { CorsightDwellTime } from '@/types';
 import { Icon } from '@iconify/vue';
 import dayjs from 'dayjs';
+import timezone from 'dayjs/plugin/timezone';
 import { computed } from 'vue';
+
+dayjs.extend(timezone);
 
 const props = defineProps<{
     data: CorsightDwellTime[];
@@ -66,8 +69,8 @@ const selectedRoom = computed(() => (props.data.length === 1 ? props.data[0] : n
                     <div
                         v-for="(value, key) in {
                             location: selectedRoom.room,
-                            start: dayjs(selectedRoom.start).format('YYYY-MM-DD HH:mm:ss'),
-                            end: dayjs(selectedRoom.end).format('YYYY-MM-DD HH:mm:ss'),
+                            start: dayjs.utc(selectedRoom.start).tz('Asia/Manila').format('YYYY-MM-DD HH:mm:ss'),
+                            end: dayjs.utc(selectedRoom.end).tz('Asia/Manila').format('YYYY-MM-DD HH:mm:ss'),
                             duration: formatDuration(selectedRoom.duration_seconds),
                         }"
                         :key="key"

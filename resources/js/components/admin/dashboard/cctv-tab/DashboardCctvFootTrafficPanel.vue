@@ -6,8 +6,11 @@ import { Card } from '@/components/ui/card';
 import { CctvTimeRange, CorsightFootTraffic } from '@/types';
 import { Icon } from '@iconify/vue';
 import dayjs from 'dayjs';
+import timezone from 'dayjs/plugin/timezone';
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
+
+dayjs.extend(timezone);
 
 const props = withDefaults(
     defineProps<{
@@ -43,7 +46,9 @@ const seriesData = computed(() => {
 
     const dayCount = props.range === 'last_7_days' ? 7 : 30;
     const days = Array.from({ length: dayCount }, (_, index) => {
-        const day = dayjs().subtract(dayCount - 1 - index, 'day');
+        const day = dayjs()
+            .tz('Asia/Manila')
+            .subtract(dayCount - 1 - index, 'day');
         const key = day.format('YYYY-MM-DD');
 
         return { label: day.format('MMM D'), entered: props.data.entered[key] ?? 0, exited: props.data.exited[key] ?? 0 };

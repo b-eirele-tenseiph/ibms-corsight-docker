@@ -3,9 +3,13 @@ import { DropdownFilterSelection } from '@/components/shared/dropdowns';
 import { InputComboBoxMultiSelect } from '@/components/shared/inputs';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { formatManilaDate } from '@/lib/utils';
 import { CctvTimeRange, CorsightDeviceOption, CorsightRoom } from '@/types';
 import dayjs from 'dayjs';
+import timezone from 'dayjs/plugin/timezone';
 import { computed, ref } from 'vue';
+
+dayjs.extend(timezone);
 
 withDefaults(
     defineProps<{
@@ -54,7 +58,7 @@ const resetFilters = () => {
         </span>
 
         <span v-if="lastUpdated" class="text-secondary-muted-text hidden text-xs font-medium md:inline">
-            {{ $t('page.admin_dashboard.cctv.label.last_updated', { time: dayjs(lastUpdated).format('MMM D, YYYY h:mm A') }) }}
+            {{ $t('page.admin_dashboard.cctv.label.last_updated', { time: formatManilaDate(lastUpdated) }) }}
         </span>
 
         <DropdownFilterSelection

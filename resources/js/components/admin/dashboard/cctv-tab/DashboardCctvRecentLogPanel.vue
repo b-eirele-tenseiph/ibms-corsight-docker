@@ -8,7 +8,10 @@ import { useBreakpoints } from '@/composables/useBreakpoints';
 import { CorsightRecentLog } from '@/types';
 import { Icon } from '@iconify/vue';
 import dayjs from 'dayjs';
+import timezone from 'dayjs/plugin/timezone';
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
+
+dayjs.extend(timezone);
 
 const props = defineProps<{
     data: CorsightRecentLog[];
@@ -34,8 +37,8 @@ const genderIcon: Record<CorsightRecentLog['gender'], string> = {
 };
 
 const formatTime = (timestamp: string) => {
-    const date = dayjs(timestamp);
-    return date.isSame(dayjs(), 'day') ? date.format('HH:mm:ss') : date.format('MMM D, HH:mm');
+    const date = dayjs.utc(timestamp).tz('Asia/Manila');
+    return date.isSame(dayjs().tz('Asia/Manila'), 'day') ? date.format('HH:mm:ss') : date.format('MMM D, HH:mm');
 };
 
 const isEntered = (log: CorsightRecentLog) => log.direction === 'entered';

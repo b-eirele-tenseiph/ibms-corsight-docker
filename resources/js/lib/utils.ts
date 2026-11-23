@@ -89,6 +89,22 @@ export function formatReadableDate(dateString: string): string {
 }
 
 /**
+ * Formats a date in the Asia/Manila timezone.
+ *
+ * @param date ISO date string, Date object, or null/undefined
+ * @param format dayjs format string (default: 'MMM D, YYYY h:mm A')
+ * @returns Formatted date string in Manila time, or empty string if no date
+ */
+export function formatManilaDate(
+    date: string | Date | null | undefined,
+    format: string = 'MMM D, YYYY h:mm A',
+): string {
+    if (!date) return '';
+
+    return dayjs.utc(date).tz('Asia/Manila').format(format);
+}
+
+/**
  * Parses a 24-hour time string into a Time object.
  *
  * @param timeStr Time string in "HH:mm" format (e.g., "14:30")
